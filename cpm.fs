@@ -1,0 +1,358 @@
+#include z80.fs
+#include extra/common/glob.fs
+
+begin-module cpm
+    begin-module cpm-internal
+        z80 import
+        z80-internal import
+        oo import
+        fat32-tools import
+
+        65536 buffer: RAM
+        16 buffer: filename
+        variable   filename_len
+        variable   file_idx
+        variable   file_idx_18
+        variable   dma_buf
+
+        : -> [inlined] ;
+
+        : z80-read ( userdata adr -- byte )
+            RAM + c@ swap drop 
+        ;
+
+        : z80-write ( userdata adr byte -- )
+            swap RAM + c! drop
+        ;
+
+        : z80-port-in ( z80 port -- byte )
+            swap drop
+        ;
+        
+        : z80-port-out ( z80 port byte -- )
+            2drop drop \ unused
+        ;
+
+        <z80-class> class-size buffer: cpu
+
+        : cpm-zero-page
+            $c3 0 RAM + c!  \ jp 0  - warm boot
+            $00 1 RAM + c!
+            $FF 2 RAM + c!
+            
+            $00 3 RAM + c! \ IOBYTE
+            $00 4 RAM + c! \ DRIVE/USER
+            
+            $c3 5 RAM + c! \ BDOS entry
+            $00 6 RAM + c!
+            $ff 7 RAM + c! \ $FF00 - RAM top
+            $80 RAM + $7f 0 fill \ default DMA buffer
+            $80 dma_buf !
+            
+        ;
+
+        : fcb-get-filename { fcb -- }
+            fcb 1+ 8 compat::-trailing swap drop { fnl }
+            fcb 9 + 3  compat::-trailing swap drop { exl }
+            fnl 0 do 
+                fcb i + 1 + c@ $7f and filename i + c!
+            loop
+            exl 0> if [char] . filename fnl + c! then
+            exl 0 ?do
+                fcb i + 9 + c@ $7f and filename i + fnl + 1 + c!
+            loop
+            fnl exl + exl 0> if 1 else 0 then + filename_len !
+ \           ." (filename:" filename filename_len @ type ." )"
+        ;
+
+        : find-file-17-18                     { fn fnl }
+            file_idx @ file_idx_18 @ = if
+                1 file_idx +!
+                0 RAM dma_buf @ + c!
+                RAM dma_buf @ + 1 + 8 bl fill
+                fnl 0 do i fn i + c@ dup RAM dma_buf @ + i + 1+ c!
+                    [char] . = if leave then
+                loop
+                -1
+                fnl 0 do
+                    dup -1 = if 
+                        fn i + c@ [char] . = if drop 0 then
+                    else
+                        fn i + c@ over RAM + dma_buf @ + $09 + c!
+                        1+
+                        dup 3 = if leave then
+                    then
+                loop
+                drop
+                0 RAM dma_buf @ + $0c + c! \ EX
+                0 RAM dma_buf @ + $0d + c!
+                0 RAM dma_buf @ + $0e + c!
+                fn fnl file-size@ 128 /mod swap 0> if 1 else 0 then +
+                128 min RAM dma_buf @ + $0f + c!
+                16 0 do i 1+ RAM dma_buf @ + $10 + c! loop
+                0 cpu -> a c! 0 cpu -> l c!
+            then
+        ;
+        : calc-rc { EX S2 -- RC }
+            EX $1F and S2 $3f and 5 lshift or 16384 *
+            filename filename_len @ file-size@ swap -
+            dup 0<= if 
+                drop 0 
+            else
+                dup 16384 >= if
+                    drop
+                    128
+                else
+                    127 + 128 /
+                then
+            then
+        ;
+
+        : cpm-run { fn_adr fn_len }
+            RAM $100 + $ffff $100 - 0 fn_adr fn_len  read-file { readed }
+            readed 0> if
+                ['] z80-read ['] z80-write ['] z80-port-in ['] z80-port-out <z80-class> cpu init-object
+                cpm-zero-page
+                
+                RAM 3 + { DRIVE_ }
+            
+
+                $100 cpu -> pc h!
+                0 { done }
+                begin
+                    cpu -> step
+                    cpu -> pc h@ case
+                        0 of 1 to done endof
+                        5 of
+                            cpu -> c c@ 
+\                            dup .
+                            case
+                                0 of 1 to done endof  \ exit
+                                1 of key cpu -> a c! endof \ cons.input
+                                2 of cpu -> e c@ emit endof \ cons.output
+                                6 of 
+                                    cpu -> e c@ $ff = if
+                                        key? if key else 0 then cpu -> a c!
+                                    else
+                                        cpu -> e c@ emit
+                                    then
+                                endof
+                                9 of
+                                    cpu -> get-de RAM + 
+                                    begin
+                                        dup 1+ swap c@ dup [char] $ <> if
+                                            emit false 
+                                        else 
+                                            drop true
+                                        then
+                                    until
+                                    drop
+                                endof
+                                10 of
+                                    cpu -> get-de RAM + { buf }
+                                    buf 2 + buf c@ accept buf 1+ c! 
+                                endof
+                                11 of
+                                    key? cpu -> a c!
+                                endof
+                                12 of
+                                    $0022 cpu -> set-hl $22 cpu -> a c!
+                                endof
+                                13 of
+                                    1 DRIVE_ c! $80  dma_buf !
+                                endof
+                                14 of
+                                    cpu -> e c@ DRIVE_ c@
+                                    cpu -> e c@ 15 and 0= 0= cpu -> a c!
+                                endof
+                                15 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb c@ 15 and 1 > if
+                                        $ff cpu -> a c!
+                                    else
+                                        fcb fcb-get-filename
+                                        filename filename_len @ exists? filename filename_len @ file? and if
+                                            filename filename_len @ file-size@ { fsize }
+                                            0 fcb $0c + c! \ ex=0
+                                            0 fcb $0d + c! \ s1=0
+                                            0 fcb $0e + c! \ s2=0
+                                            fsize 128 /mod swap 0> if 1 else 0 then +
+                                            128 min fcb $0f + c! \ rc
+                                            0 fcb $20 + c!   \ cr
+                                            0 cpu -> a c! 0 cpu -> l c!
+                                        else
+                                            $ff cpu -> a c! $ff cpu -> l c!
+                                        then
+                                    then
+                                endof
+                                16 of
+                                    0 cpu -> a c! 0 cpu -> l c!
+                                endof
+                                17 of
+                                    -1 file_idx !
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    -1 file_idx_18 !
+                                    $ff cpu -> a c! $ff cpu -> l c!
+                                    filename filename_len @ [:
+                                        find-file-17-18
+                                    ;] glob
+                                endof
+                                18 of
+                                    file_idx @ 1+ file_idx_18 !
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    $ff cpu -> a c! $ff cpu -> l c!
+                                    filename filename_len @ [:
+                                        find-file-17-18
+                                    ;] glob
+                                endof
+                                19 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    $ff cpu -> a c! $ff cpu -> l c!
+                                    filename filename_len @ [:
+                                        remove-file
+                                        0 cpu -> a c! 0 cpu -> l c!
+                                    ;] glob
+                                endof
+                                20 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    fcb $0c + c@ { EX }
+                                    fcb $0e + c@ { S2 }
+                                    fcb $0f + c@ { RC }
+                                    fcb $20 + c@ { _CR }
+                                    EX $1f and S2 $3f and 5 lshift or 16384 * _CR 128 * +
+                                    RAM + { offset }
+                                    RAM dma_buf @ + 128 $1A fill
+                                    RAM dma_buf @ + 128 offset filename filename_len @ read-file
+                                    0= if
+                                        1 cpu -> a c! 1 cpu -> l c!
+                                    else
+                                        1 +to _CR
+                                        _CR 128 = if
+                                            0 to _CR
+                                            1 +to EX
+                                            EX 32 = if
+                                                0 to EX
+                                                1 +to S2
+                                            then
+                                        then
+                                        EX S2 calc-rc to RC
+                                        EX fcb $0c + c!
+                                        S2 fcb $0e + c!
+                                        RC fcb $0f + c!
+                                        _CR fcb $20 + c!
+                                        0 cpu -> a c! 0 cpu -> l c!
+                                    then
+                                endof
+                                21 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    fcb $0c + c@ { EX }
+                                    fcb $0e + c@ { S2 }
+                                    fcb $0f + c@ { RC }
+                                    fcb $20 + c@ { _CR }
+                                    EX $1f and S2 $3f and 5 lshift or 16384 * _CR 128 * +
+                                    RAM + { offset }
+                                    RAM dma_buf @ + 128 offset filename filename_len @ write-file-window
+                                    1 +to _CR
+                                    _CR RC > _CR 128 <= and if _CR to RC then
+                                    _CR 128 >= if
+                                        0 to _CR
+                                        1 +to EX
+                                        EX 32 >= if
+                                            0 to EX
+                                            1 +to S2
+                                        then
+                                        0 to RC
+                                    then
+                                    EX fcb $0c + c!
+                                    S2 fcb $0e + c!
+                                    RC fcb $0f + c!
+                                    _CR fcb $20 + c!
+                                    0 cpu -> a c! 0 cpu -> l c!
+                                endof
+                                22 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    fcb 0   c@ 15 and 1 > if
+                                        $ff cpu -> a c! $ff cpu -> l c!
+                                    else
+                                        filename filename_len @ exists? if
+                                            $ff cpu -> a c! $ff cpu -> l c!
+                                        else
+                                            RAM dma_buf @ + 0 filename filename_len @ create-file
+                                            33 12 do 0 fcb i + c! loop
+                                            0 cpu -> a c! 0 cpu -> l c!
+                                        then
+                                    then
+                                endof
+                                23 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    fcb c@ 15 and 1 > if
+                                        $ff cpu -> a c! $ff cpu -> l c!
+                                    else
+                                        filename_len @ { oldname_len }
+                                        ram-here { oldname }
+                                        16 ram-allot
+                                        filename oldname filename_len @ move
+                                        fcb 16 +  fcb-get-filename
+                                        oldname oldname_len filename filename_len @ rename
+                                        0 cpu -> a c! 0 cpu -> l c!
+                                        oldname ram-here!
+                                    then
+                                endof
+                                25 of
+                                    0 cpu -> a c! 0 cpu -> l c!
+                                endof
+                                26 of
+                                    cpu -> get-de dma_buf !
+                                endof
+                                24 of
+                                    1 cpu -> set-hl 1 cpu -> a c!
+                                endof
+                                32 of
+                                    cpu -> e c@ 255 = if 
+                                        0 cpu -> a c!
+                                    else
+                                        \ ignored
+                                        cpu  -> e c@ cpu -> a c!
+                                    then
+                                endof
+                                33 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    fcb $21 + c@
+                                    fcb $22 + c@ 8 lshift 
+                                    fcb $23 + c@ 16 lshift or or { rnum }
+                                    rnum $7f and fcb $20 + c!
+                                    rnum 7 rshift $1f and fcb $0c + c!
+                                    rnum 12 rshift $3f and fcb $0e + c!
+                                    RAM dma_buf @ + 128 $1a fill
+                                    RAM dma_buf @ + 128 rnum 128 * filename filename_len @ read-file { readed }
+                                    readed 0= if 
+                                        1 cpu -> a c! 1 cpu -> l c!
+                                    else
+                                        0 cpu -> a c! 0 cpu -> l c!
+                                    then
+                                endof
+                                ." CP/M syscall "
+                                cpu -> c c@ . ." not implemented" cr
+                            endcase
+                            cpu -> ret
+                        endof
+                    endcase
+                done until
+            else
+                ." Zero bytes readed" cr
+            then
+        ;
+    end-module> import
+    ' cpm-run export cpm-run
+end-module
+
+
+
