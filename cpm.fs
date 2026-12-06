@@ -55,21 +55,58 @@ begin-module cpm
             RAM $6d + 11 bl fill
         ;
         : cpm-bios-table
-            $C3 RAMTOP RAM + 0 + c!
-            $00 RAMTOP RAM + 1 + c!
+            $C3 RAMTOP RAM + 0 + c! \ boot
+            $00 RAMTOP RAM + 1 + c! 
             $FF RAMTOP RAM + 2 + c!
-            $C3 RAMTOP RAM + 3 + c!
+            $C3 RAMTOP RAM + 3 + c! \ wboot
             $01 RAMTOP RAM + 4 + c!
             $FF RAMTOP RAM + 5 + c!
-            $C3 RAMTOP RAM + 6 + c!
+            $C3 RAMTOP RAM + 6 + c! \ const
             $02 RAMTOP RAM + 7 + c!
             $FF RAMTOP RAM + 8 + c!
-            $C3 RAMTOP RAM + 9 + c!
+            $C3 RAMTOP RAM + 9 + c! \ conin
             $03 RAMTOP RAM + 10 + c!
             $FF RAMTOP RAM + 11 + c!
-            $C3 RAMTOP RAM + 12 + c!
+            $C3 RAMTOP RAM + 12 + c! \ conout
             $04 RAMTOP RAM + 13 + c!
             $FF RAMTOP RAM + 14 + c!
+            $C3 RAMTOP RAM + 15 + c! \ list
+            $05 RAMTOP RAM + 16 + c!
+            $FF RAMTOP RAM + 17 + c!
+            $C3 RAMTOP RAM + 18 + c! \ punch
+            $06 RAMTOP RAM + 19 + c!
+            $FF RAMTOP RAM + 20 + c!
+            $C3 RAMTOP RAM + 21 + c! \ reader
+            $07 RAMTOP RAM + 22 + c!
+            $FF RAMTOP RAM + 23 + c!
+            $C3 RAMTOP RAM + 24 + c! \ home
+            $08 RAMTOP RAM + 25 + c!
+            $FF RAMTOP RAM + 26 + c!
+            $C3 RAMTOP RAM + 27 + c! \ SELDSK
+            $09 RAMTOP RAM + 28 + c!
+            $FF RAMTOP RAM + 29 + c!
+            $C3 RAMTOP RAM + 30 + c! \ SETTRK
+            $0A RAMTOP RAM + 31 + c!
+            $FF RAMTOP RAM + 32 + c!
+            $C3 RAMTOP RAM + 33 + c! \ SETSEC
+            $0B RAMTOP RAM + 34 + c!
+            $FF RAMTOP RAM + 35 + c!
+            $C3 RAMTOP RAM + 36 + c! \ SETDMA
+            $0C RAMTOP RAM + 37 + c!
+            $FF RAMTOP RAM + 38 + c!
+            $C3 RAMTOP RAM + 39 + c! \ READ
+            $0D RAMTOP RAM + 40 + c!
+            $FF RAMTOP RAM + 41 + c!
+            $C3 RAMTOP RAM + 42 + c! \ WRITE
+            $0E RAMTOP RAM + 43 + c!
+            $FF RAMTOP RAM + 44 + c!
+            $C3 RAMTOP RAM + 45 + c! \ LISTST
+            $0F RAMTOP RAM + 46 + c!
+            $FF RAMTOP RAM + 47 + c!
+            $C3 RAMTOP RAM + 48 + c! \ SECTRAN
+            $10 RAMTOP RAM + 49 + c!
+            $FF RAMTOP RAM + 50 + c!
+
         ;
 
         : fcb-get-filename { fcb -- }
@@ -130,7 +167,7 @@ begin-module cpm
         ;
 
         : parse-cmd { cmd cmd_len -- fn_adr fn_len }
-            cmd_len 0 ?do cmd i + c@ bl = if 1 +to cmd -1 +to cmd_len then loop
+            cmd_len 0 ?do cmd i + c@ bl = if 1 +to cmd -1 +to cmd_len else leave then loop
             cmd { fn_adr }
             0
             cmd_len 0 ?do cmd i + c@ bl = if leave else 1+ then loop { fn_len }
@@ -216,7 +253,7 @@ begin-module cpm
                                         $ff cpu -> a c!
                                     else
                                         fcb fcb-get-filename
-                                        filename filename_len @ exists? filename filename_len @ file? and if
+                                        filename filename_len @ exists? if
                                             filename filename_len @ file-size@ { fsize }
                                             0 fcb $0c + c! \ ex=0
                                             0 fcb $0d + c! \ s1=0
@@ -322,7 +359,7 @@ begin-module cpm
                                 22 of
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
-                                    fcb 0   c@ 15 and 1 > if
+                                    fcb 0 + c@ 15 and 1 > if
                                         $ff cpu -> a c! $ff cpu -> l c!
                                     else
                                         filename filename_len @ exists? if
@@ -430,7 +467,7 @@ begin-module cpm
                             endcase
                             cpu -> ret
                         endof
-                        cpu -> pc h@ RAMTOP >= if
+                        cpu -> pc h@ $FF00 >= if
                             cpu -> pc h@ case
                                 $FF00 of 
                                     1 to done 
@@ -452,6 +489,7 @@ begin-module cpm
                                     cpu -> ret
                                 endof
                                 ." BIOS call " cpu -> pc h@ h.4 cr
+                                cpu -> ret
                             endcase
                         then
                     endcase
