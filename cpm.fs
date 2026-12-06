@@ -15,6 +15,8 @@ begin-module cpm
         variable   file_idx_18
         variable   dma_buf
 
+        $fe00 constant RAMTOP
+
         : -> [inlined] ;
 
         : z80-read ( userdata adr -- byte )
@@ -37,18 +39,37 @@ begin-module cpm
 
         : cpm-zero-page
             $c3 0 RAM + c!  \ jp 0  - warm boot
-            $00 1 RAM + c!
-            $FF 2 RAM + c!
+            RAMTOP $FF and 3 +  1 RAM + c!
+            RAMTOP 8 rshift     2 RAM + c!
             
-            $00 3 RAM + c! \ IOBYTE
-            $00 4 RAM + c! \ DRIVE/USER
+            $00                 3 RAM + c! \ IOBYTE
+            $00                 4 RAM + c! \ DRIVE/USER
             
-            $c3 5 RAM + c! \ BDOS entry
-            $00 6 RAM + c!
-            $ff 7 RAM + c! \ $FF00 - RAM top
-            $80 RAM + $7f 0 fill \ default DMA buffer
+            $c3                 5 RAM + c! \ BDOS entry
+            RAMTOP $FF and      6 RAM + c!
+            RAMTOP 8 rshift     7 RAM + c! \ $FF00 - RAM top
             $80 dma_buf !
-            
+            0 $5c RAM + c!
+            RAM $5d + 11 bl fill
+            0 $6c RAM + c!
+            RAM $6d + 11 bl fill
+        ;
+        : cpm-bios-table
+            $C3 RAMTOP RAM + 0 + c!
+            $00 RAMTOP RAM + 1 + c!
+            $FF RAMTOP RAM + 2 + c!
+            $C3 RAMTOP RAM + 3 + c!
+            $01 RAMTOP RAM + 4 + c!
+            $FF RAMTOP RAM + 5 + c!
+            $C3 RAMTOP RAM + 6 + c!
+            $02 RAMTOP RAM + 7 + c!
+            $FF RAMTOP RAM + 8 + c!
+            $C3 RAMTOP RAM + 9 + c!
+            $03 RAMTOP RAM + 10 + c!
+            $FF RAMTOP RAM + 11 + c!
+            $C3 RAMTOP RAM + 12 + c!
+            $04 RAMTOP RAM + 13 + c!
+            $FF RAMTOP RAM + 14 + c!
         ;
 
         : fcb-get-filename { fcb -- }
@@ -108,31 +129,55 @@ begin-module cpm
             then
         ;
 
-        : cpm-run { fn_adr fn_len }
+        : parse-cmd { cmd cmd_len -- fn_adr fn_len }
+            cmd_len 0 ?do cmd i + c@ bl = if 1 +to cmd -1 +to cmd_len then loop
+            cmd { fn_adr }
+            0
+            cmd_len 0 ?do cmd i + c@ bl = if leave else 1+ then loop { fn_len }
+            cmd fn_len + RAM $81 + cmd_len fn_len  - move
+            cmd_len fn_len - RAM $80 + c!
+            fn_adr fn_len
+\            ." filename: " fn_adr fn_len type cr
+\            ." args: " RAM $81 + RAM $80 + c@ type cr
+        ;
+        
+        : cpm-key ( -- key )
+            key dup 127 = if drop 8 then 
+        ;
+
+        : cpm-run 
+            RAM $FFFF 0 fill
+            parse-cmd { fn_adr fn_len }
             RAM $100 + $ffff $100 - 0 fn_adr fn_len  read-file { readed }
             readed 0> if
                 ['] z80-read ['] z80-write ['] z80-port-in ['] z80-port-out <z80-class> cpu init-object
                 cpm-zero-page
+                cpm-bios-table
                 
                 RAM 3 + { DRIVE_ }
             
 
                 $100 cpu -> pc h!
+                RAMTOP cpu -> sp h!
                 0 { done }
                 begin
                     cpu -> step
+\                    cpu -> debug-output
                     cpu -> pc h@ case
-                        0 of 1 to done endof
+                        0 of 
+                            1 to done
+                            ." CP/M cold boot" cr
+                        endof
                         5 of
                             cpu -> c c@ 
 \                            dup .
                             case
                                 0 of 1 to done endof  \ exit
-                                1 of key cpu -> a c! endof \ cons.input
+                                1 of cpm-key cpu -> a c! endof \ cons.input
                                 2 of cpu -> e c@ emit endof \ cons.output
                                 6 of 
                                     cpu -> e c@ $ff = if
-                                        key? if key else 0 then cpu -> a c!
+                                        key? if cpm-key else 0 then cpu -> a c!
                                     else
                                         cpu -> e c@ emit
                                     then
@@ -156,7 +201,7 @@ begin-module cpm
                                     key? cpu -> a c!
                                 endof
                                 12 of
-                                    $0022 cpu -> set-hl $22 cpu -> a c!
+                                    $0022 cpu -> set-hl $22 cpu -> a c! 0 cpu -> b c!
                                 endof
                                 13 of
                                     1 DRIVE_ c! $80  dma_buf !
@@ -339,11 +384,76 @@ begin-module cpm
                                         0 cpu -> a c! 0 cpu -> l c!
                                     then
                                 endof
+                                34 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    fcb $21 + c@
+                                    fcb $22 + c@ 8 lshift 
+                                    fcb $23 + c@ 16 lshift or or { rnum }
+                                    rnum $7f and fcb $20 + c!
+                                    rnum 7 rshift $1f and fcb $0c + c!
+                                    rnum 12 rshift $3f and fcb $0e + c!
+                                    RAM dma_buf @ + 128 rnum 128 * filename filename_len @ write-file-window
+                                    0 cpu -> a c! 0 cpu -> l c!
+                                endof
+                                35 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb fcb-get-filename
+                                    0 0 0 { r0 r1 r2 }
+                                    filename filename_len @ exists? 0= if
+                                        $ff cpu -> a c! $ff cpu -> l c!
+                                    else
+                                        filename filename_len @ file-size@ { fs }
+                                        fs 127 + 128 / { rnum }
+                                        rnum $ff and to r0
+                                        rnum 8 rshift $ff and to r1
+                                        rnum 16 rshift $ff and to r2
+                                        0 cpu -> a c! 0 cpu -> l c!
+                                    then
+                                    r0 fcb $21 + c!
+                                    r1 fcb $22 + c!
+                                    r2 fcb $23 + c!
+                                endof
+                                36 of
+                                    cpu -> get-de RAM + { fcb }
+                                    fcb $0c + c@ { EX }
+                                    fcb $0e + c@ { S2 }
+                                    fcb $0f + c@ { RC }
+                                    fcb $20 + c@ { _CR }
+                                    S2 12 lshift EX 7 lshift _CR $7f and or or { rnum }
+                                    rnum $ff and fcb $21 + c!
+                                    rnum 8 rshift $ff and fcb $22 + c!
+                                    rnum 16 rshift $ff and fcb $23 + c!
+                                endof
                                 ." CP/M syscall "
                                 cpu -> c c@ . ." not implemented" cr
                             endcase
                             cpu -> ret
                         endof
+                        cpu -> pc h@ RAMTOP >= if
+                            cpu -> pc h@ case
+                                $FF00 of 
+                                    1 to done 
+                                endof
+                                $FF01 of
+                                    1 to done 
+                                endof
+                                $FF02 of
+                                    key? if $ff else 00 then cpu -> a c!
+                                    cpu -> ret
+                                endof
+                                $FF03 of
+                                    cpm-key
+                                    cpu -> a c!
+                                    cpu -> ret
+                                endof
+                                $ff04 of
+                                    cpu -> c c@ emit
+                                    cpu -> ret
+                                endof
+                                ." BIOS call " cpu -> pc h@ h.4 cr
+                            endcase
+                        then
                     endcase
                 done until
             else
