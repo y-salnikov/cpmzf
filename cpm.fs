@@ -8,7 +8,7 @@ begin-module cpm
         oo import
         fat32-tools import
 
-        65536 buffer: RAM
+        0 value RAM
         16 buffer: filename
         variable   filename_len
         variable   file_idx
@@ -179,47 +179,10 @@ begin-module cpm
         ;
         
         : cpm-key ( -- key )
-            key dup 127 = if drop 8 then 
+            key dup 127 = if drop 8 then
+				dup 10 = if drop 13 then
         ;
-
-        : cpm-run 
-            RAM $FFFF 0 fill
-            parse-cmd { fn_adr fn_len }
-            RAM $100 + $ffff $100 - 0 fn_adr fn_len  read-file { readed }
-            readed 0> if
-                ['] z80-read ['] z80-write ['] z80-port-in ['] z80-port-out <z80-class> cpu init-object
-                cpm-zero-page
-                cpm-bios-table
-                
-                RAM 3 + { DRIVE_ }
-            
-
-                $100 cpu -> pc h!
-                RAMTOP cpu -> sp h!
-                0 { done }
-                begin
-                    cpu -> step
-\                    cpu -> debug-output
-                    cpu -> pc h@ case
-                        0 of 
-                            1 to done
-                            ." CP/M cold boot" cr
-                        endof
-                        5 of
-                            cpu -> c c@ 
-\                            dup .
-                            case
-                                0 of 1 to done endof  \ exit
-                                1 of cpm-key cpu -> a c! endof \ cons.input
-                                2 of cpu -> e c@ emit endof \ cons.output
-                                6 of 
-                                    cpu -> e c@ $ff = if
-                                        key? if cpm-key else 0 then cpu -> a c!
-                                    else
-                                        cpu -> e c@ emit
-                                    then
-                                endof
-                                9 of
+		: syscall-9
                                     cpu -> get-de RAM + 
                                     begin
                                         dup 1+ swap c@ dup [char] $ <> if
@@ -229,25 +192,8 @@ begin-module cpm
                                         then
                                     until
                                     drop
-                                endof
-                                10 of
-                                    cpu -> get-de RAM + { buf }
-                                    buf 2 + buf c@ accept buf 1+ c! 
-                                endof
-                                11 of
-                                    key? cpu -> a c!
-                                endof
-                                12 of
-                                    $0022 cpu -> set-hl $22 cpu -> a c! 0 cpu -> b c!
-                                endof
-                                13 of
-                                    1 DRIVE_ c! $80  dma_buf !
-                                endof
-                                14 of
-                                    cpu -> e c@ DRIVE_ c@
-                                    cpu -> e c@ 15 and 0= 0= cpu -> a c!
-                                endof
-                                15 of
+		;
+		: syscall-15
                                     cpu -> get-de RAM + { fcb }
                                     fcb c@ 15 and 1 > if
                                         $ff cpu -> a c!
@@ -266,11 +212,8 @@ begin-module cpm
                                             $ff cpu -> a c! $ff cpu -> l c!
                                         then
                                     then
-                                endof
-                                16 of
-                                    0 cpu -> a c! 0 cpu -> l c!
-                                endof
-                                17 of
+		;
+		: syscall-17
                                     -1 file_idx !
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
@@ -279,8 +222,8 @@ begin-module cpm
                                     filename filename_len @ [:
                                         find-file-17-18
                                     ;] glob
-                                endof
-                                18 of
+		;
+		: syscall-18
                                     file_idx @ 1+ file_idx_18 !
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
@@ -288,8 +231,8 @@ begin-module cpm
                                     filename filename_len @ [:
                                         find-file-17-18
                                     ;] glob
-                                endof
-                                19 of
+		;
+		: syscall-19
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
                                     $ff cpu -> a c! $ff cpu -> l c!
@@ -297,8 +240,8 @@ begin-module cpm
                                         remove-file
                                         0 cpu -> a c! 0 cpu -> l c!
                                     ;] glob
-                                endof
-                                20 of
+		;
+		: syscall-20
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
                                     fcb $0c + c@ { EX }
@@ -328,8 +271,8 @@ begin-module cpm
                                         _CR fcb $20 + c!
                                         0 cpu -> a c! 0 cpu -> l c!
                                     then
-                                endof
-                                21 of
+		;
+		: syscall-21
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
                                     fcb $0c + c@ { EX }
@@ -355,8 +298,8 @@ begin-module cpm
                                     RC fcb $0f + c!
                                     _CR fcb $20 + c!
                                     0 cpu -> a c! 0 cpu -> l c!
-                                endof
-                                22 of
+		;
+		: syscall-22
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
                                     fcb 0 + c@ 15 and 1 > if
@@ -370,8 +313,8 @@ begin-module cpm
                                             0 cpu -> a c! 0 cpu -> l c!
                                         then
                                     then
-                                endof
-                                23 of
+		;
+		: syscall-23 
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
                                     fcb c@ 15 and 1 > if
@@ -386,25 +329,8 @@ begin-module cpm
                                         0 cpu -> a c! 0 cpu -> l c!
                                         oldname ram-here!
                                     then
-                                endof
-                                25 of
-                                    0 cpu -> a c! 0 cpu -> l c!
-                                endof
-                                26 of
-                                    cpu -> get-de dma_buf !
-                                endof
-                                24 of
-                                    1 cpu -> set-hl 1 cpu -> a c!
-                                endof
-                                32 of
-                                    cpu -> e c@ 255 = if 
-                                        0 cpu -> a c!
-                                    else
-                                        \ ignored
-                                        cpu  -> e c@ cpu -> a c!
-                                    then
-                                endof
-                                33 of
+		;
+		: syscall-33 
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
                                     fcb $21 + c@
@@ -420,8 +346,8 @@ begin-module cpm
                                     else
                                         0 cpu -> a c! 0 cpu -> l c!
                                     then
-                                endof
-                                34 of
+		;
+		: syscall-34
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
                                     fcb $21 + c@
@@ -432,8 +358,8 @@ begin-module cpm
                                     rnum 12 rshift $3f and fcb $0e + c!
                                     RAM dma_buf @ + 128 rnum 128 * filename filename_len @ write-file-window
                                     0 cpu -> a c! 0 cpu -> l c!
-                                endof
-                                35 of
+		;
+		: syscall-35 
                                     cpu -> get-de RAM + { fcb }
                                     fcb fcb-get-filename
                                     0 0 0 { r0 r1 r2 }
@@ -450,8 +376,8 @@ begin-module cpm
                                     r0 fcb $21 + c!
                                     r1 fcb $22 + c!
                                     r2 fcb $23 + c!
-                                endof
-                                36 of
+		;
+		: syscall-36
                                     cpu -> get-de RAM + { fcb }
                                     fcb $0c + c@ { EX }
                                     fcb $0e + c@ { S2 }
@@ -461,12 +387,9 @@ begin-module cpm
                                     rnum $ff and fcb $21 + c!
                                     rnum 8 rshift $ff and fcb $22 + c!
                                     rnum 16 rshift $ff and fcb $23 + c!
-                                endof
-                                ." CP/M syscall "
-                                cpu -> c c@ . ." not implemented" cr
-                            endcase
-                            cpu -> ret
-                        endof
+		;
+		: hook-handle  ( -- done )
+						0 { done }
                         cpu -> pc h@ $FF00 >= if
                             cpu -> pc h@ case
                                 $FF00 of 
@@ -492,11 +415,139 @@ begin-module cpm
                                 cpu -> ret
                             endcase
                         then
+						done
+		;
+		: syscall-handle ( syscall -- done )
+							0 { done }
+							RAM 3 + { DRIVE_ }
+
+                            case
+                                0 of 1 to done endof  \ exit
+                                1 of cpm-key cpu -> a c! endof \ cons.input
+                                2 of cpu -> e c@ emit endof \ cons.output
+                                6 of 
+                                    cpu -> e c@ $ff = if
+                                        key? if cpm-key else 0 then cpu -> a c!
+                                    else
+                                        cpu -> e c@ emit
+                                    then
+                                endof
+                                9 of
+									syscall-9
+                                endof
+                                10 of
+                                    cpu -> get-de RAM + { buf }
+                                    buf 2 + buf c@ accept buf 1+ c! 
+                                endof
+                                11 of
+                                    key? cpu -> a c!
+                                endof
+                                12 of
+                                    $0022 cpu -> set-hl $22 cpu -> a c! 0 cpu -> b c!
+                                endof
+                                13 of
+                                    1 DRIVE_ c! $80  dma_buf !
+                                endof
+                                14 of
+                                    cpu -> e c@ DRIVE_ c@
+                                    cpu -> e c@ 15 and 0= 0= cpu -> a c!
+                                endof
+                                15 of
+									syscall-15
+                                endof
+                                16 of
+                                    0 cpu -> a c! 0 cpu -> l c!
+                                endof
+                                17 of
+									syscall-17
+                                endof
+                                18 of
+									syscall-18
+                                endof
+                                19 of
+									syscall-19
+                                endof
+                                20 of
+									syscall-20
+                                endof
+                                21 of
+									syscall-21
+                                endof
+                                22 of
+									syscall-22
+                                endof
+                                23 of
+									syscall-23
+                                endof
+                                25 of
+                                    0 cpu -> a c! 0 cpu -> l c!
+                                endof
+                                26 of
+                                    cpu -> get-de dma_buf !
+                                endof
+                                24 of
+                                    1 cpu -> set-hl 1 cpu -> a c!
+                                endof
+                                32 of
+                                    cpu -> e c@ 255 = if 
+                                        0 cpu -> a c!
+                                    else
+                                        \ ignored
+                                        cpu  -> e c@ cpu -> a c!
+                                    then
+                                endof
+                                33 of
+									syscall-33
+                                endof
+                                34 of
+									syscall-34
+                                endof
+                                35 of
+									syscall-35
+                                endof
+                                36 of
+									syscall-36
+                                endof
+                                ." CP/M syscall "
+                                cpu -> c c@ . ." not implemented" cr
+                            endcase
+                            cpu -> ret
+							done
+		;
+
+        : cpm-run 
+			65536 [: to RAM
+            RAM $FFFF 0 fill
+            parse-cmd { fn_adr fn_len }
+            RAM $100 + $ffff $100 - 0 fn_adr fn_len  read-file { readed }
+            readed 0> if
+                ['] z80-read ['] z80-write ['] z80-port-in ['] z80-port-out <z80-class> cpu init-object
+                cpm-zero-page
+                cpm-bios-table
+                
+                $100 cpu -> pc h!
+                RAMTOP cpu -> sp h!
+                0 { done }
+                begin
+                    cpu -> step
+\                    cpu -> debug-output
+                    cpu -> pc h@ case
+                        0 of 
+                            1 to done
+                            ." CP/M cold boot" cr
+                        endof
+                        5 of
+                            cpu -> c c@
+\                            dup .
+                            syscall-handle +to done
+                        endof
+						hook-handle +to done
                     endcase
                 done until
             else
                 ." Zero bytes readed" cr
             then
+			;] with-allot
         ;
     end-module> import
     ' cpm-run export cpm-run
