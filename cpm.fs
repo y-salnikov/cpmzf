@@ -180,7 +180,7 @@ begin-module cpm
         
         : cpm-key ( -- key )
             key dup 127 = if drop 8 then
-				dup 10 = if drop 13 then
+				dup 10 = if drop 18 then 
         ;
 		: syscall-9
                                     cpu -> get-de RAM + 
